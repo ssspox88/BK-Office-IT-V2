@@ -1,4 +1,4 @@
-name: BK Office iT V3.7.1 Voice
+name: BK Office iT V4.0
 on:
   workflow_dispatch:
     inputs:
@@ -101,6 +101,10 @@ jobs:
            int a=int(swap)+(horizontal<0?2:0)+(vertical<0?4:0);
            Settings("bk2",true).SetInt("axes",a);axes=a;
           }
+          static std::atomic<bool> typing{false},care{false};
+          alignas(16) static const uint8_t qrBits[]={
+          #include "bkqr.inc"
+          };
           bool touch(int x,int y,int u,int v,unsigned duration){
            if(duration>=1600){input=105;return true;}
            int a=axes.load();
@@ -108,6 +112,10 @@ jobs:
            if(a&1){std::swap(x,y);std::swap(u,v);}
            if(a&2){x=319-x;u=319-u;}
            if(a&4){y=239-y;v=239-v;}
+           if(typing){
+           if(y>=196)input=640+std::clamp(x/80,0,3);
+           else if(y>=34)input=600+std::clamp(x/32,0,9)+10*std::clamp((y-34)/40,0,3);
+           return true;}
            if(chatting&&x>=212&&y<58&&abs(x-u)+abs(y-v)<32){input=102;return true;}
            int p=panel.load();
            if(p==3&&x>=182&&y>=42){
@@ -116,6 +124,8 @@ jobs:
            if(abs(dx)>=26&&abs(dx)>=abs(dy)){input=p==1||p==2?(dx>0?121:122):(dx>0?101:102);return true;}
            if(abs(dx)+abs(dy)>32)return true;
            if(duration>=550){input=101;return true;}
+           if(onHome&&y>=185&&x>=92&&x<270){input=170;return true;}
+           if(care&&y<180){input=y<90?1:4;return true;}
            if(onHome||p){
            if(x<41){int key=std::clamp(y/48,0,4);if(key==3)return false;input=110+key;}
            else if(!p)input=114;
@@ -148,6 +158,140 @@ jobs:
           }
           static string two(int i){return (i<10?"0":"")+std::to_string(i);}
           static int days(int m,int y){static const int d[]={0,31,28,31,30,31,30,31,31,30,31,30,31};return d[m]+(m==2&&y%4==0&&(y%100!=0||y%400==0));}
+          static string model,spec,draft;
+          static int bought,field,topic;
+          static bool invalidDate=false;
+          static lv_obj_t *pad,*entry,*qrPic;
+          static lv_image_dsc_t qrDesc[2]{};
+          static const char* phones[]={"0865699656","0365699656"};
+          static const char* keys="1234567890QWERTYUIOPASDFGHJKL-ZXCVBNM./+";
+          static string dateStr(int d){
+           if(!d)return "Chưa nhập";
+           return two(d%100)+"/"+two(d/100%100)+"/"+std::to_string(d/10000);
+          }
+          static int dateCode(const tm&t){return (1900+t.tm_year)*10000+(t.tm_mon+1)*100+t.tm_mday;}
+          static int fromDigits(const string&v){
+           if(v.size()!=8)return 0;
+           int n=0;for(char c:v){if(c<'0'||c>'9')return 0;n=n*10+c-'0';}
+           int y=n%10000,m=n/10000%100,d=n/1000000;
+           if(y<2000||y>2099||m<1||m>12||d<1||d>days(m,y))return 0;
+           return y*10000+m*100+d;
+          }
+          static int deadline(int code,bool hardware){
+           if(!code)return 0;
+           int y=code/10000,m=code/100%100,d=code%100;
+           if(hardware){m+=6;if(m>12){m-=12;y++;}d=std::min(d,days(m,y));}
+           else{d+=15;if(d>days(m,y)){d-=days(m,y);if(++m>12){m=1;y++;}}}
+           return y*10000+m*100+d;
+          }
+          static void helpAct(int i,const tm&t){
+           if(i==102||i==101){page=40;return;}
+           if(page==50){
+           if(i>=600&&i<640){
+           char c=keys[i-600];
+           if(field==2&&invalidDate){draft.clear();invalidDate=false;}
+           if(field==2){if(c>='0'&&c<='9'&&draft.size()<8)draft+=c;}
+           else if(draft.size()<48)draft+=c;
+           }else if(i==640){page=46;}
+           else if(i==641){if(field!=2&&draft.size()<48)draft+=' ';}
+           else if(i==642){invalidDate=false;if(!draft.empty())draft.pop_back();}
+           else if(i==643){
+           Settings p("bkpc",true);
+           if(field==2){
+           int n=fromDigits(draft);
+           if(!draft.empty()&&(!n||(t.tm_year>=124&&n>dateCode(t)))){invalidDate=true;return;}
+           bought=n;p.SetInt("date",n);
+           }else if(field==0){model=draft;p.SetString("model",model);}
+           else{spec=draft;p.SetString("spec",spec);}
+           page=46;
+           }
+           return;}
+           if(i<1||i>8)return;
+           if(page==40){page=i==8?9:40+i;return;}
+           if(page==41){
+           if(i<=6){topic=i-1;page=49;}
+           else if(i==7){page=0;start=lv_tick_get();Application::GetInstance().ToggleChatState();}
+           else page=40;
+           }else if(page==42){page=i<=3?43:i<=6?48:40;}
+           else if(page==43||page==48){page=i>=7?42:page==43?48:43;}
+           else if(page==46){
+           if(i<=6){field=(i-1)/2;draft=field==0?model:field==1?spec:"";invalidDate=false;page=50;}
+           else page=i==7?51:40;
+           }else if(page==51){
+           if(i==7){Settings p("bkpc",true);p.SetString("model","");p.SetString("spec","");p.SetInt("date",0);model.clear();spec.clear();bought=0;}
+           page=46;
+           }else if(page==49){page=i==7?42:41;}
+           else if(page==47){page=i==7?46:40;}
+           else if(page==44){page=i==7?47:40;}
+           else page=i==7?42:40;
+          }
+          static void helpLine(int n,const string&v,int y,unsigned color=0x102e46){
+           text(n,v,160,y,310,40,color);
+           auto label=lv_obj_get_child(cell[n],0);
+           lv_obj_update_layout(label);if(lv_obj_get_width(label)>300){lv_obj_set_width(label,296);lv_label_set_long_mode(label,LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);lv_obj_center(label);}
+          }
+          static void options(const char*a,const char*b){
+           text(6,a,80,210,150,50,0x075e69);text(7,b,240,210,150,50,0x224259);
+          }
+          static void renderHelp(const tm&t,bool valid){
+           if(page==50){
+           string v=invalidDate?"Ngày sai, nhập lại":draft.empty()?(field==2?"DDMMYYYY":field?"Cấu hình":"Model"):draft;
+           if(v.size()>22&&!draft.empty()&&!invalidDate)v=v.substr(v.size()-22);
+           lv_label_set_text(entry,v.c_str());return;}
+           if(page==40||page==41){
+           static const char* items[]={"Kỹ thuật","Liên hệ","QR Zalo","Bảo hành","Cửa hàng","Máy của tôi","Tra hạn","Về nhà",
+           "Không nguồn","Mất hình","Máy chậm","Mất Wi-Fi","Mất tiếng","Camera","Hỏi trợ lý","Quay lại"};
+           for(int n=0;n<8;n++)text(n,items[n+(page==41?8:0)],80+160*(n%2),30+60*(n/2),150,52,n==7?0x354561:n%2?0x135273:0x0e615f);
+           return;}
+           if(page==43||page==48){
+           int q=page==48;lv_image_set_src(qrPic,&qrDesc[q]);show(qrPic,true);
+           text(0,"Zalo",245,42,142,44,0x115598);
+           text(1,phones[q],245,92,146,46);
+           text(2,"Đổi số",245,144,140,42,0x075e69);
+           text(7,"Quay lại",160,210,305,48);return;}
+           if(page==42){
+           helpLine(0,"Hotline và Zalo",23,0x075e69);
+           helpLine(1,phones[0],67);helpLine(2,phones[1],112);
+           helpLine(3,"Chạm số để mở QR",156);
+           text(7,"Quay lại",160,210,304,48);return;}
+           if(page==44){
+           helpLine(0,"Chính sách bảo hành",23,0x075e69);
+           helpLine(1,"Phần cứng 6 tháng",67);
+           helpLine(2,"Đổi máy lỗi trong 15 ngày",112);
+           helpLine(3,"Cửa hàng kiểm tra, xác nhận",156);
+           options("Tra hạn","Quay lại");return;}
+           if(page==45){
+           helpLine(0,"BK Office iT   07:30 - 22:00",23,0x075e69);
+           helpLine(1,"191 đường Điện Biên",67);
+           helpLine(2,"Tổ 1, phường Nghĩa Lộ",112);
+           helpLine(3,"Facebook  BK Office iT",156);options("Liên hệ","Quay lại");return;}
+           if(page==46){
+           for(int n=0;n<3;n++){
+           string v=n==0?model:n==1?spec:dateStr(bought);
+           text(n,string(n==0?"Model  ":n==1?"Cấu hình  ":"Mua  ")+(v.empty()?"Chạm để nhập":v),160,30+n*60,308,52,0x144861);
+           auto l=lv_obj_get_child(cell[n],0);lv_obj_set_width(l,290);lv_label_set_long_mode(l,LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);lv_obj_center(l);}
+           options("Xóa hồ sơ","Quay lại");return;}
+           if(page==51){helpLine(0,"Xóa hồ sơ máy này?",68);helpLine(1,"Không thể khôi phục",120);options("Xác nhận xóa","Hủy");return;}
+           if(page==47){
+           helpLine(0,"Mốc dự kiến từ ngày mua",23,0x075e69);
+           if(!bought)helpLine(1,"Hãy nhập ngày mua",92);
+           else{
+           int end=deadline(bought,true);
+           helpLine(1,"Đổi lỗi   "+dateStr(deadline(bought,false)),67);
+           helpLine(2,"Phần cứng   "+dateStr(end),112);
+           helpLine(3,!valid?"Chờ đồng bộ giờ":dateCode(t)<bought?"Kiểm tra ngày mua":dateCode(t)>end?"Đã qua mốc 6 tháng":"Chưa qua mốc 6 tháng",156);}
+           options("Sửa hồ sơ","Quay lại");return;}
+           static const char* steps[][4]={
+           {"Máy không lên nguồn","Kiểm tra ổ điện, dây sạc.","Nếu có mùi khét, dừng dùng.","Không tự mở bộ nguồn."},
+           {"Máy bật nhưng mất hình","Kiểm tra nguồn màn hình.","Chọn đúng cổng HDMI / DP.","Thử dây tín hiệu khác."},
+           {"Máy chạy chậm","Lưu công việc đang làm.","Khởi động lại máy.","Kiểm tra dung lượng ổ C."},
+           {"Không có Wi-Fi","Tắt chế độ máy bay.","Bật lại Wi-Fi trên máy.","Thử mạng trên điện thoại."},
+           {"Máy không có tiếng","Kiểm tra nút tắt âm.","Chọn đúng loa đầu ra.","Thử phát một tệp khác."},
+           {"Camera mất kết nối","Kiểm tra đèn nguồn.","Kiểm tra mạng tại camera.","Chưa nên đặt lại camera."}};
+           for(int n=0;n<4;n++)helpLine(n,steps[topic][n],23+44*n,n?0x102e46:0x075e69);
+           options("Liên hệ","Quay lại");
+          }
+
           static void save(){
            Settings s("bk2",true);
            #define SAVE(k) s.SetInt(#k,k)
@@ -156,6 +300,8 @@ jobs:
           }
           static void act(int i,const tm&t){
            static int back=9;
+           if(i==170){page=40;return;}
+           if(page>=40){helpAct(i,t);return;}
            if(i>=200&&i<=500&&page==12){
            if(i<=300){light=std::clamp(i-200,10,100);auto b=Board::GetInstance().GetBacklight();if(b)b->SetBrightness(light);}
            else {vol=std::clamp(i-400,0,100);auto a=Board::GetInstance().GetAudioCodec();if(a)a->SetOutputVolume(vol);}
@@ -358,6 +504,7 @@ jobs:
            music=1;Application::GetInstance().BkMusic(song);
            }}
            bool streaming=state==kDeviceStateNotifying&&music==2;
+           if(!idle){typing=false;care=false;show(pad,false);show(qrPic,false);}
            if(streaming){
            show(root,true);show(chat,false);chatting=false;panel=0;onHome=false;capture=true;
            if(i==5||i==6){
@@ -419,6 +566,8 @@ jobs:
            if(i||ms-notice>60000)ringing=false;
            if(ringing&&idle)view=20;
            if(idle&&axes<0){view=30;page=0;}
+           typing=view==60;care=view==52;show(pad,view==60);
+           if(view!=53&&view!=58)show(qrPic,false);
            panel=view==11?1:view==21?2:view==22?3:0;onHome=view==19;grid=view==11;
            capture=page||view==20||view==7;
            if(i&&view==7&&old==7&&i<100){mode=0;view=0;start=ms;}
@@ -464,7 +613,7 @@ jobs:
            }
            if(old==view&&!i&&(last==now||view==0||view==30||view==11||view==15||view==16))return;
            old=view;last=now;
-           for(auto o:cell)show(o,false);
+           for(auto o:cell){show(o,false);auto l=lv_obj_get_child(o,0);lv_obj_set_width(l,LV_SIZE_CONTENT);lv_label_set_long_mode(l,LV_LABEL_LONG_MODE_WRAP);}
            lv_obj_set_style_text_letter_space(lv_obj_get_child(cell[0],0),0,0);
            for(auto o:eye)show(o,!view);
            if(view){show(mouth,false);show(smile,false);show(sub,false);show(listenLabel,false);for(auto o:wave)show(o,false);}
@@ -476,6 +625,7 @@ jobs:
 
            for(auto o:hand)show(o,view==2&&valid);
            for(auto o:ticks)show(o,view==2&&valid);
+           if(view>=50){renderHelp(t,valid);return;}
            if(view==30){
            lv_obj_set_style_transform_scale(cell[0],256,0);
            text(0,"Chạm ô xanh   "+std::to_string(step+1)+"/3",160,120,292,45,0);
@@ -591,6 +741,27 @@ jobs:
            lv_label_set_long_mode(bubble[j],LV_LABEL_LONG_MODE_SCROLL);lv_obj_center(bubble[j]);
            }
            show(chat,false);
+           Settings pc("bkpc");model=pc.GetString("model");spec=pc.GetString("spec");bought=pc.GetInt("date",0);
+           auto homeBtn=make(bay);box(homeBtn,180,210,168,42,0x065463);
+           auto name=lv_label_create(homeBtn);lv_label_set_text(name,"Hỗ trợ BK");lv_obj_center(name);
+           qrPic=lv_image_create(root);lv_obj_set_pos(qrPic,5,7);
+           lv_obj_set_style_bg_color(qrPic,lv_color_white(),0);lv_obj_set_style_bg_opa(qrPic,255,0);
+           lv_obj_set_style_image_recolor(qrPic,lv_color_black(),0);lv_obj_set_style_image_recolor_opa(qrPic,255,0);
+           for(int n=0;n<2;n++){
+           auto &d=qrDesc[n];d.header.magic=LV_IMAGE_HEADER_MAGIC;d.header.cf=LV_COLOR_FORMAT_A8;
+           d.header.w=165;d.header.h=165;d.header.stride=165;d.data_size=165*165;d.data=qrBits+165*165*n;}
+           show(qrPic,false);
+           pad=make(root);box(pad,160,120,320,240,0x071728);
+           entry=lv_label_create(pad);lv_obj_align(entry,LV_ALIGN_TOP_MID,0,4);
+           for(int n=0;n<44;n++){
+           auto k=make(pad);
+           if(n<40)box(k,16+32*(n%10),54+40*(n/10),30,38,0x153853);
+           else box(k,40+80*(n-40),218,78,40,n==43?0x00765d:0x15516a);
+           auto l=lv_label_create(k);
+           if(n<40)lv_label_set_text(l,string(1,keys[n]).c_str());
+           else lv_label_set_text(l,n==40?"Hủy":n==41?"Cách":n==42?"Xóa":"Lưu");
+           lv_obj_center(l);}
+           show(pad,false);
            show(root,false);lv_timer_create(tick,30,nullptr);
           }
           }
@@ -1735,10 +1906,12 @@ jobs:
           edit(app,[
           ('#define TAG "Application"','#include "lvgl_theme.h"\n#include "bk.hpp"\n#define TAG "Application"'),
           ('display->SetupUI();','''display->SetupUI();
+          #ifdef ESP_PLATFORM
               { DisplayLockGuard guard(display);
                 auto theme=static_cast<LvglTheme*>(display->GetTheme());
                 bk::init(theme && theme->text_font() ? theme->text_font()->font() : LV_FONT_DEFAULT);
-              }'''),
+              }
+          #endif'''),
           ('display->SetChatMessage("assistant", message.c_str());','bk::say(message); display->SetChatMessage("assistant", message.c_str());'),
           ('display->SetEmotion(emotion_str.c_str());','bk::mood(emotion_str); display->SetEmotion(emotion_str.c_str());')])
           edit(board,[
@@ -1819,6 +1992,32 @@ jobs:
                   auto opened = http->Open("GET", audio_url);'''.replace("HOST",host))])
           edit(app,[('    protocol_->OnAudioChannelClosed([this, &board]() {','    protocol_->OnAudioChannelClosed([this, &board]() {\n        if(GetDeviceState()==kDeviceStateNotifying && bk::music==2)return;'),
           ('display->SetChatMessage("system", "");\n            SetDeviceState(kDeviceStateIdle);','display->SetChatMessage("system", "");\n            if(GetDeviceState()!=kDeviceStateNotifying)SetDeviceState(kDeviceStateIdle);')])
+          qr=zlib.decompress(base64.b64decode('''
+          eNrt3MFyqzAMBdD8/0+3+zcP9wo7YMG5K2ZC2sNCYITI5yMiIiIiIvLs/Pydf3Y+/NrMX4aEbIhMP/3ezpCQXZH/q7zDrXHtl/4y
+          JOTTkcHO6WFBQr4HGWztdAqChLwAWT+E8S3ZDYteSMhLkUGf4eTWtW0WSMirkCcvn2uqFhKyKzKoxsPzwVi1sKYhIXdD1ks3vREL
+          7tAgIbsi03urYLVZbxtCQj4OGZwA0kvqdIlDQm6JTHvhpSZHehaAhOyKDAqxXvGlJ1OQkA2RwSqyVOylMQhIyNbItPJKPcHgzAAJ
+          +ThkWuL1JefJyyIk5B7ImYM5+XgKErI/cvX0zsn3JiAhGyLrt2mlx7wLJxsgIXdDpvOnC1sgkJAvQ84MPyzsT0JCtkGeHFuYqXNI
+          yH2RpU+DYh8vQyEh+yNPPm6ttyy+3GaBhLwKKSIiIiIiIiIiIiIiInumNMJdendu4XA4JOSWyNKnhy9qlwYYICEfgkx/XecQNJ57
+          uGzqDxJyN+S4iNOftIKEfC0y+JeQkK9ApocwFqQMSMj+yNILpqWtG+bMISEvQM4czHTVQkJ2Rdbfwi5x19Q0JOS+yOCpUdDmKzXd
+          ISH7I4MuRABP++0zbRZIyNuRaYWOyzm9iZted0JC7oGsX+7SJkfp5xUgIVsj6wvN0jPc1etJSMg9kOkgUNAVHy8015yCICFvR6ZF
+          HPQE050hIfsjT07vTN+SQUI2RM6cBeqPpz7fDSTkVcj69E5pBK90XYWE7IU82RgsPbKarm5IyC2RC18aumvRCwm5LzK9mtZH9SAh
+          n4mcGVuYqXNIyH2R9b7FuNiDb0BCtkaWLm0zLYsvt1kgIa9CioiIiIiIdM0vviua6Q==
+          '''))
+          assert len(qr)==54450
+          Path('main/bkqr.inc').write_text(','.join(map(str,qr)))
+          edit(board,[('    void InitializeTools() {','''    void InitializeTools() {
+              McpServer::GetInstance().AddTool("self.bk.support",
+                  "BK Office iT customer support, contact and warranty policy. Only request the local computer profile if the customer asks for advice about their own machine.",
+                  PropertyList({Property("include_machine", kPropertyTypeBoolean, false)}),
+                  [](const PropertyList& p) -> ReturnValue {
+                      std::string info="BK Office iT. 191 đường Điện Biên, tổ 1, phường Nghĩa Lộ. 07:30-22:00. Điện thoại và Zalo 0865699656 hoặc 0365699656. Facebook BK Office iT. Laptop, máy tính, camera. Bảo hành phần cứng 6 tháng, đổi lỗi 15 ngày. Cửa hàng xác nhận từng trường hợp.";
+                      if(p["include_machine"].value<bool>()){
+                          Settings pc("bkpc");
+                          info+=" Model: "+pc.GetString("model")+"; cấu hình: "+pc.GetString("spec")+"; ngày mua YYYYMMDD (0 nếu chưa nhập): "+std::to_string(pc.GetInt("date",0));
+                      }
+                      return info;
+                  });
+          ''')])
           # OTA clock in this version already uses local wall time, force UTC+7.
           edit(Path("main/ota.cc"),[('if (cJSON_IsNumber(timezone_offset)) {\n                ts += (timezone_offset->valueint * 60 * 1000);','(void)timezone_offset; {\n                ts += 25200000;')])
           BK_EOF
@@ -1829,6 +2028,6 @@ jobs:
           sha256sum build/merged-binary.bin
       - uses: actions/upload-artifact@v4
         with:
-          name: BK-V3-7-1-Voice
+          name: BK-V4-Office
           path: build/merged-binary.bin
           if-no-files-found: error
