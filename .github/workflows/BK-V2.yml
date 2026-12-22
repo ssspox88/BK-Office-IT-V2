@@ -118,7 +118,7 @@ jobs:
           static void tick(lv_timer_t*){
            #ifdef ESP_PLATFORM
            auto theme=static_cast<LvglTheme*>(Board::GetInstance().GetDisplay()->GetTheme());
-           if(theme&&theme->text_font()){auto f=theme->text_font()->font();if(f&&lv_obj_get_style_text_font(root,0)!=f){lv_obj_set_style_text_font(root,f,0);lv_obj_set_height(sub,2*lv_font_get_line_height(f)+4);}}
+           if(theme&&theme->text_font()){auto f=theme->text_font()->font();if(f&&lv_obj_get_style_text_font(root,LV_PART_MAIN)!=f){lv_obj_set_style_text_font(root,f,0);lv_obj_set_height(sub,2*lv_font_get_line_height(f)+4);}}
            #endif
            uint32_t ms=lv_tick_get();int state=Application::GetInstance().GetDeviceState();
            bool idle=state==kDeviceStateIdle,talk=state==kDeviceStateSpeaking;
