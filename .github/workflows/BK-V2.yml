@@ -1,0 +1,249 @@
+name: BK Office iT V2
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container: espressif/idf:release-v6.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: 78/xiaozhi-esp32
+          ref: 67ca62d4bb7d91e514d7ccd5e6977745002f41f4
+          persist-credentials: false
+      - name: Apply BK and compile
+        shell: bash
+        run: |
+          set -eo pipefail
+          source "$IDF_PATH/export.sh"
+          cat > bk.hpp <<'BK_EOF'
+          #pragma once
+          #include <cmath>
+          #include <ctime>
+          #include <mutex>
+          #include <atomic>
+          #include <string>
+          #include <algorithm>
+          namespace bk {
+          using std::string;
+          static std::mutex mux;
+          static string speech,emotion;
+          static std::atomic<int> input{0};
+          static std::atomic<bool> capture{false};
+          void say(const string &s){std::lock_guard<std::mutex> l(mux);speech=s;}
+          void mood(const string &s){std::lock_guard<std::mutex> l(mux);emotion=s;}
+          bool touch(int x,int y,int u,int v){
+           int dx=u-x,dy=v-y;
+           if(abs(dx)>=42 && abs(dx)>abs(dy)){input=dx>0?101:102;return true;}
+           if(abs(dx)+abs(dy)>32)return true;
+           if(!capture)return false;
+           input=1+std::clamp(u/160,0,1)+2*std::clamp(v/60,0,3);
+           return true;
+          }
+          static lv_obj_t *root,*eye[2],*mouth,*sub,*cell[8],*hand[3],*ticks[12];
+          static lv_point_precise_t pts[3][2];
+          static int page,mode,hue,delayIndex=1,hour=8,minute,day,month,year,kind,alarm,light=80,vol=50;
+          static int old=-1,prev=-1,stamp=-1;
+          static uint32_t start,notice;
+          static bool ringing;
+          static const int delays[]={0,15,30,60,120,300};
+          static const unsigned colors[]={0x20eaff,0x62ffa6,0xc791ff,0xffbb50,0xffffff,0xff687b};
+          static const char* modes[]={"Robot","Điện tử","Kim","Văn phòng","Thời tiết","Tối giản","Luân phiên","Ngủ"};
+          static const char* jobs[]={"Họp","Gọi điện","Công việc","Nghỉ giải lao"};
+          static void show(lv_obj_t*o,bool yes){if(yes)lv_obj_remove_flag(o,LV_OBJ_FLAG_HIDDEN);else lv_obj_add_flag(o,LV_OBJ_FLAG_HIDDEN);}
+          static void box(lv_obj_t*o,int x,int y,int w,int h,unsigned c){
+           lv_obj_set_size(o,w,h);lv_obj_set_pos(o,x-w/2,y-h/2);
+           lv_obj_set_style_bg_color(o,lv_color_hex(c),0);
+          }
+          static void text(int i,const string&s,int x,int y,int w,int h,unsigned c=0x102334){
+           auto o=cell[i];show(o,true);box(o,x,y,w,h,c);
+           auto l=lv_obj_get_child(o,0);lv_label_set_text(l,s.c_str());lv_obj_center(l);
+          }
+          static string two(int i){return (i<10?"0":"")+std::to_string(i);}
+          static int days(int m,int y){static const int d[]={0,31,28,31,30,31,30,31,31,30,31,30,31};return d[m]+(m==2&&y%4==0&&(y%100!=0||y%400==0));}
+          static void save(){
+           Settings s("bk2",true);
+           #define SAVE(k) s.SetInt(#k,k)
+           SAVE(mode);SAVE(hue);SAVE(delayIndex);SAVE(hour);SAVE(minute);SAVE(day);SAVE(month);SAVE(year);SAVE(kind);SAVE(alarm);SAVE(light);SAVE(vol);
+           #undef SAVE
+          }
+          static void act(int i,const tm&t){
+           if(i==102){page=0;start=lv_tick_get();return;}
+           if(i==101){page=1;return;}
+           if(!i)return;
+           if(page==2||page==3||page==8){page=1;return;}
+           if(page==1){if(!year&&t.tm_year>=124){year=t.tm_year+1900;month=t.tm_mon+1;day=t.tm_mday;}page=i==8?0:i+1;start=lv_tick_get();return;}
+           if(i==8&&page!=5){page=1;return;}
+           if(page==5){mode=i-1;save();page=0;start=lv_tick_get()-300001;return;}
+           if(page==6){
+           if(i==1)hue=(hue+1)%6;
+           if(i==2)delayIndex=(delayIndex+1)%6;
+           if(i==3||i==4){light=std::clamp(light+(i==3?-10:10),10,100);auto b=Board::GetInstance().GetBacklight();if(b)b->SetBrightness(light);}
+           if(i==5||i==6){auto a=Board::GetInstance().GetAudioCodec();if(a){vol=std::clamp(a->output_volume()+(i==5?-5:5),0,100);a->SetOutputVolume(vol);}}
+           if(i==7){mode=7;page=0;start=lv_tick_get()-300001;}
+           save();}
+           if(page==4||page==7){if(t.tm_year<124)return;
+           if(!year){year=t.tm_year+1900;month=t.tm_mon+1;day=t.tm_mday;}
+           if(i==1)hour=(hour+1)%24;
+           if(i==2)minute=(minute+1)%60;
+           if(i==3)day=day%days(month,year)+1;
+           if(i==4){month=month%12+1;day=std::min(day,days(month,year));}
+           if(i==5)kind=(kind+1)%4;
+           if(i==6)alarm=(alarm+1)%3;
+           if(i==7)year=1900+t.tm_year+(year==1900+t.tm_year);
+           day=std::min(day,days(month,year));save();}
+          }
+          static void face(int state,uint32_t ms,const string&e){
+           bool talk=state==kDeviceStateSpeaking,listen=state==kDeviceStateListening;
+           int blink=ms%3570<125,dx=int(8*sin(ms*.002)),h=79,w=68,tilt=0,m=6;
+           if(listen){h=93;dx=0;}
+           if(e=="thinking"||state==kDeviceStateConnecting)dx=int(21*sin(ms*.005));
+           if(e=="happy"||e=="laughing"){h=e=="happy"?33:15;m=17;}
+           if(e=="sad"){tilt=-16;h=49;}
+           if(e=="angry"){tilt=19;h=45;}
+           if(e=="surprised"||e=="shocked"){h=103;w=81;m=28;}
+           if(e=="sleepy")h=24;
+           if(e=="sleeping")h=7;
+           for(int j=0;j<2;j++){
+           int sign=j?1:-1;
+           box(eye[j],160+sign*66+dx,94+int(4*sin(ms*.003)),w,blink||(!j&&e=="winking")?6:h,colors[hue]);
+           lv_obj_set_style_transform_pivot_x(eye[j],w/2,0);
+           lv_obj_set_style_transform_pivot_y(eye[j],h/2,0);
+           lv_obj_set_style_transform_rotation(eye[j],-sign*tilt*10,0);
+           }
+           box(mouth,160+dx,161,m==28?26:49,talk?7+int(19*fabs(sin(ms*.016))):m,colors[hue]);
+          }
+          static void tick(lv_timer_t*){
+           #ifdef ESP_PLATFORM
+           auto theme=static_cast<LvglTheme*>(Board::GetInstance().GetDisplay()->GetTheme());
+           if(theme&&theme->text_font()){auto f=theme->text_font()->font();if(f&&lv_obj_get_style_text_font(root,0)!=f){lv_obj_set_style_text_font(root,f,0);lv_obj_set_height(sub,2*lv_font_get_line_height(f)+4);}}
+           #endif
+           uint32_t ms=lv_tick_get();int state=Application::GetInstance().GetDeviceState();
+           bool idle=state==kDeviceStateIdle,talk=state==kDeviceStateSpeaking;
+           bool active=idle||talk||state==kDeviceStateListening||state==kDeviceStateConnecting;
+           int i=input.exchange(0);
+           if(prev!=state){if(prev==kDeviceStateSpeaking)say("");if(idle)mood("");prev=state;start=ms;page=0;old=-1;}
+           if(!active){show(root,false);capture=false;return;}
+           show(root,true);
+           time_t now=time(nullptr);tm t{};gmtime_r(&now,&t);
+           bool valid=t.tm_year>=124;
+           if(idle&&i)act(i,t);
+           if(!idle)page=0;
+           int a=idle&&ms-start>=1000u*delays[delayIndex]?mode:0;
+           if(a==6)a=(ms/15000)%6;
+           int view=page?10+page:a;
+           if(idle&&valid&&alarm&&t.tm_hour==hour&&t.tm_min==minute&&
+           (alarm==2||(t.tm_mday==day&&t.tm_mon+1==month&&t.tm_year+1900==year))&&stamp!=now/60){
+           stamp=now/60;ringing=true;notice=ms;}
+           if(i||ms-notice>60000)ringing=false;
+           if(ringing&&idle)view=20;
+           capture=page||view==20||view==7;
+           if(capture&&i&&view==7&&old==7&&i<100){view=0;start=ms;}
+           string s,e;{std::lock_guard<std::mutex> l(mux);s=speech;e=emotion;}
+           if(view==0){
+           face(state,ms,e);
+           show(sub,talk&&!s.empty());
+           if(talk&&s!=lv_label_get_text(sub))lv_label_set_text(sub,s.c_str());
+           }
+           static time_t last;
+           if(old==view&&!i&&(last==now||view==0))return;
+           old=view;last=now;
+           for(auto o:cell)show(o,false);
+           for(auto o:eye)show(o,!view);
+           show(mouth,!view);if(view)show(sub,false);
+           for(auto o:hand)show(o,view==2&&valid);
+           for(auto o:ticks)show(o,view==2&&valid);
+           if(!view||view==7)return;
+           string clock=valid?two(t.tm_hour)+":"+two(t.tm_min):"--:--";
+           string date=valid?two(t.tm_mday)+"/"+two(t.tm_mon+1)+"/"+std::to_string(t.tm_year+1900):"Đợi đồng bộ giờ";
+           string job=alarm?string(jobs[kind])+" "+two(hour)+":"+two(minute)+(alarm==2?" mỗi ngày":" "+two(day)+"/"+two(month)):"Chưa có sự kiện";
+           if(view==2&&valid){
+           double ang[]={t.tm_hour/12.+t.tm_min/720.,t.tm_min/60.,t.tm_sec/60.};
+           for(int n=0;n<3;n++){int r=58+n*19;pts[n][1].x=160+int(r*sin(6.283185*ang[n]));pts[n][1].y=120-int(r*cos(6.283185*ang[n]));lv_line_set_points(hand[n],pts[n],2);lv_obj_invalidate(hand[n]);}return;}
+           if(view==13&&valid){
+           text(0,date,160,20,310,36);
+           int offset=(t.tm_wday-t.tm_mday+35)%7;
+           for(int n=-1;n<6;n++){string row=n<0?"T2   T3   T4   T5   T6   T7   CN":"";
+           if(n>=0)for(int j=0;j<7;j++){int d=n*7+j-offset+1;row+=(d<1||d>days(t.tm_mon+1,t.tm_year+1900)?"    ":two(d))+string("   ");}
+           text(n+1,row,160,52+28*(n+1),316,27,n<0?0x155564:0x102334);}return;}
+           if(((view==14||view==17)&&!valid)||view<11||view==12||view==13||view==18||view==20){
+           text(0,view==20?"Nhắc việc":clock,160,100,154,45,0);
+           lv_obj_set_style_transform_pivot_x(cell[0],77,0);lv_obj_set_style_transform_pivot_y(cell[0],22,0);
+           lv_obj_set_style_transform_scale(cell[0],490,0);
+           if(view!=5)text(1,view==20?job:date,160,156,310,34,0);
+           if(view==3||view==12)text(2,job,160,201,316,38);
+           if(view==4||view==18)text(2,"Chưa có dữ liệu thời tiết",160,201,316,38);
+           return;}
+           lv_obj_set_style_transform_scale(cell[0],256,0);
+           string labels[]={"Đồng hồ","Lịch tháng","Sự kiện","Màn chờ","Cài đặt","Báo thức","Thời tiết","Về AI"};
+           string event[]={"Giờ "+two(hour),"Phút "+two(minute),"Ngày "+two(day),"Tháng "+two(month),jobs[kind],alarm==2?"Hằng ngày":alarm?"Một lần":"Đang tắt","Năm "+std::to_string(year),"Trở lại"};
+           string prefs[]={"Màu mắt "+std::to_string(hue+1),"Chờ "+std::to_string(delays[delayIndex])+"s","Sáng -","Sáng + "+std::to_string(light),"Loa -","Loa + "+std::to_string(vol),"Ngủ","Trở lại"};
+           for(int n=0;n<8;n++)text(n,view==15?string(modes[n]):view==16?prefs[n]:view==11?labels[n]:event[n],80+160*(n%2),30+60*(n/2),152,52,view==15&&n==mode?0x096877:0x102334);
+          }
+          void init(const lv_font_t*font){
+           Settings s("bk2");
+           #define LOAD(k) k=s.GetInt(#k,k)
+           LOAD(mode);LOAD(hue);LOAD(delayIndex);LOAD(hour);LOAD(minute);LOAD(day);LOAD(month);LOAD(year);LOAD(kind);LOAD(alarm);LOAD(light);LOAD(vol);
+           #undef LOAD
+           auto make=[](lv_obj_t*p){auto o=lv_obj_create(p);lv_obj_remove_style_all(o);lv_obj_remove_flag(o,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_style_bg_opa(o,255,0);lv_obj_set_style_radius(o,12,0);return o;};
+           root=make(lv_layer_top());box(root,160,120,320,240,0);lv_obj_set_style_radius(root,0,0);
+           lv_obj_set_style_text_color(root,lv_color_hex(0xf3faff),0);lv_obj_set_style_text_font(root,font,0);
+           for(auto &o:eye){o=make(root);lv_obj_set_style_radius(o,27,0);}
+           mouth=make(root);
+           sub=lv_label_create(root);lv_obj_set_width(sub,306);lv_obj_set_height(sub,2*lv_font_get_line_height(font)+4);
+           lv_label_set_long_mode(sub,LV_LABEL_LONG_MODE_SCROLL);lv_obj_set_style_text_align(sub,LV_TEXT_ALIGN_CENTER,0);
+           lv_obj_align(sub,LV_ALIGN_BOTTOM_MID,0,-2);
+           for(auto&o:cell){o=make(root);lv_label_create(o);}
+           for(int j=0;j<12;j++){ticks[j]=make(root);box(ticks[j],160+int(108*sin(j*0.523599)),120+int(108*cos(j*0.523599)),7,7,0x50deef);}
+           for(int j=0;j<3;j++){hand[j]=lv_line_create(root);pts[j][0].x=160;pts[j][0].y=120;lv_obj_set_style_line_width(hand[j],7-3*j,0);lv_obj_set_style_line_color(hand[j],lv_color_hex(j==2?0xff6952:0x38ddee),0);}
+           show(root,false);lv_timer_create(tick,40,nullptr);
+          }
+          }
+          BK_EOF
+          cat > install.py <<'BK_EOF'
+          from pathlib import Path
+          from shutil import copyfile
+          app=Path("main/application.cc")
+          board=next(Path("main/boards/freenove-esp32s3-display-2.8-lcd").glob("*.cc"))
+          def edit(p,pairs):
+              data=p.read_text()
+              for a,b in pairs:
+                  assert data.count(a)==1,a
+                  data=data.replace(a,b)
+              p.write_text(data)
+          copyfile(Path(__file__).with_name("bk.hpp"),"main/bk.hpp")
+          edit(app,[
+          ('#define TAG "Application"','#include "lvgl_theme.h"\n#include "bk.hpp"\n#define TAG "Application"'),
+          ('display->SetupUI();','''display->SetupUI();
+              { DisplayLockGuard guard(display);
+                auto theme=static_cast<LvglTheme*>(display->GetTheme());
+                bk::init(theme && theme->text_font() ? theme->text_font()->font() : LV_FONT_DEFAULT);
+              }'''),
+          ('display->SetChatMessage("assistant", message.c_str());','bk::say(message); display->SetChatMessage("assistant", message.c_str());'),
+          ('display->SetEmotion(emotion_str.c_str());','bk::mood(emotion_str); display->SetEmotion(emotion_str.c_str());')])
+          edit(board,[
+          ('class TouchDriver {','namespace bk { bool touch(int,int,int,int); }\nclass TouchDriver {'),
+          ('bool down = false;','bool down = false; int sx=0,sy=0,ex=0,ey=0;'),
+          ('self->touch_.Read(t, x, y);','if(!self->touch_.Read(t,x,y)){vTaskDelay(pdMS_TO_TICKS(30));continue;}'),
+          ('if (t) {\n                if (!down) {','''if (t) {
+                          ex=y; ey=x;
+                          if (!down) {
+                              sx=ex; sy=ey;'''),
+          ('if (press > 3000) {','if (press<=3000 && bk::touch(sx,sy,ex,ey)){last_tap=0;} else if (press > 3000) {'),
+          ('GetBacklight()->SetBrightness(100);','GetBacklight()->SetBrightness(Settings("bk2").GetInt("light",80));'),
+          ('#include "application.h"','#include "application.h"\n#include "settings.h"')])
+          # OTA clock in this version already uses local wall time, force UTC+7.
+          edit(Path("main/ota.cc"),[('if (cJSON_IsNumber(timezone_offset)) {\n                ts += (timezone_offset->valueint * 60 * 1000);','(void)timezone_offset; {\n                ts += 25200000;')])
+          BK_EOF
+
+          python install.py
+          python scripts/build.py freenove-esp32s3-display-2.8-lcd --language vi-VN --wake-word wn9_alexa
+          test -s build/merged-binary.bin
+          sha256sum build/merged-binary.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BK-V2-test
+          path: build/merged-binary.bin
+          if-no-files-found: error
