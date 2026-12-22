@@ -1,4 +1,4 @@
-name: BK Office iT V3.6 Music
+name: BK Office iT V3.7.1 Voice
 on:
   workflow_dispatch:
     inputs:
@@ -6,6 +6,7 @@ on:
         description: "Tên miền dịch vụ BK, ví dụ bk-example.onrender.com"
         type: string
         required: true
+        default: bk-audio-server.onrender.com
 permissions:
   contents: read
 jobs:
@@ -57,7 +58,32 @@ jobs:
           static string instruction(int n){
            return string("Trong phiên này hãy làm phiên dịch. Tự nhận biết ngôn ngữ của mỗi câu tôi nói sau đây. Chỉ dịch sang tiếng ")+languages[n-1]+". Không trả lời câu hỏi, không giải thích. Bây giờ chỉ nói Sẵn sàng.";
           }
-          void heard(const string& msg){std::lock_guard<std::mutex> l(mux);question=msg;answer.clear();}
+          static string requested,query;
+          static int voiceKind=0;
+          static uint32_t waitStart=0;
+          static bool awaiting=false;
+          static string enc(const string &s){
+           const char *hex="0123456789ABCDEF";string out;
+           for(unsigned char c:s){out+='%';out+=hex[c>>4];out+=hex[c&15];}
+           return out;
+          }
+          string voiceHeader(){std::lock_guard<std::mutex> l(mux);return enc(query);}
+          static int parseMusic(string s,string &out){
+           for(char &c:s){if(c>='A'&&c<='Z')c+=32;}
+           while(!s.empty()&&string(" .!?\r\n,").find(s.back())!=string::npos)s.pop_back();
+           for(const char* lead:{"alexa, ","alexa ","bk ơi, ","bk ơi ","hãy ","cho tôi ","cho mình "}){
+           if(s.rfind(lead,0)==0)s.erase(0,string(lead).size());}
+           if(s=="dừng nhạc"||s=="tắt nhạc"||s=="ngừng nhạc")return -1;
+           for(const char* prefix:{"mở bài hát ","phát bài hát ","mở bài ","phát bài ","tìm bài ","nghe bài ","mở nhạc ","phát nhạc ","nghe nhạc ","tìm nhạc ","mở youtube ","phát youtube "}){
+           if(s.rfind(prefix,0)!=0)continue;
+           out=s.substr(string(prefix).size());
+           if(out.empty()||out.size()>180)return 0;
+           if(string(prefix).find("nhạc")!=string::npos){if(out.size()>165)return 0;out="nhạc "+out;return 8;}
+           return 7;
+           }
+           return 0;
+          }
+          void heard(const string& msg){std::lock_guard<std::mutex> l(mux);question=msg;requested=msg;answer.clear();}
           static std::atomic<int> input{0};
           static std::atomic<bool> capture{false};
           void say(const string &s){std::lock_guard<std::mutex> l(mux);speech=s;if(!s.empty())answer=s;}
@@ -313,7 +339,25 @@ jobs:
            #endif
            uint32_t ms=lv_tick_get();int state=Application::GetInstance().GetDeviceState();
            bool idle=state==kDeviceStateIdle,talk=state==kDeviceStateSpeaking;
-           int i=input.exchange(0); bool streaming=state==kDeviceStateNotifying&&music==2;
+           int i=input.exchange(0);
+           string msg;
+           {std::lock_guard<std::mutex> l(mux);msg.swap(requested);}
+           if(!msg.empty()&&!lang&&(talk||state==kDeviceStateListening)){
+           string words;int kind=parseMusic(msg,words);
+           if(kind){
+           if(kind>0){std::lock_guard<std::mutex> l(mux);query=words;}
+           voiceKind=kind;awaiting=true;waitStart=ms;
+           Application::GetInstance().BkEndChat();
+           }}
+           if(awaiting&&(i==101||i==102||ms-waitStart>6000))awaiting=false;
+           if(awaiting&&idle&&ms-waitStart>=450){
+           awaiting=false;page=voiceKind<0?9:15;prev=state;old=-1;lang=0;
+           {std::lock_guard<std::mutex> l(mux);question.clear();answer.clear();}
+           if(voiceKind>0){
+           song=voiceKind;
+           music=1;Application::GetInstance().BkMusic(song);
+           }}
+           bool streaming=state==kDeviceStateNotifying&&music==2;
            if(streaming){
            show(root,true);show(chat,false);chatting=false;panel=0;onHome=false;capture=true;
            if(i==5||i==6){
@@ -325,9 +369,13 @@ jobs:
            Application::GetInstance().BkMusic(-1);
            }
            if(old!=80||i){
+           show(bay,false);show(desk,false);for(auto o:eye)show(o,false);
+           show(mouth,false);show(smile,false);show(sub,false);show(listenLabel,false);for(auto o:wave)show(o,false);
+           string title;{std::lock_guard<std::mutex> l(mux);title=query;}
+           if(title.size()>21){title.resize(21);while(!title.empty()&&(title.back()&0xc0)==0x80)title.pop_back();if(!title.empty()&&(title.back()&0x80))title.pop_back();title+="...";}
            old=80;for(auto o:cell)show(o,false);
-           text(0,song?"BK  /  Nhạc":"BK  /  Thử loa",160,36,300,52,0x094860);
-           text(1,song?"Bài "+std::to_string(song):"523 Hz",160,91,300,46,0x113352);
+           text(0,song>=7?"YouTube":song?"BK  /  Nhạc":"BK  /  Thử loa",160,36,300,52,0x094860);
+           text(1,song>=7?title:song?"Bài "+std::to_string(song):"523 Hz",160,91,300,46,0x113352);
            text(4,"Loa -",80,150,148,48);text(5,"Loa +",240,150,148,48);
            text(6,"Dừng",80,210,148,48,0x872f40);text(7,"Về nhà",240,210,148,48);
            }
@@ -436,7 +484,7 @@ jobs:
            if(view==25){
            for(int n=0;n<8;n++){
            string title=n<6?"Bài "+std::to_string(n+1):n==7?"Quay lại":"Thử loa";
-           if(n==(song?song-1:6)){
+           if(n==(song>=7?6:song?song-1:6)){
            if(music==1)title="Đang mở...";
            if(music==3)title="Lỗi nguồn";
            if(music==4)title="Chờ chút";
@@ -1757,13 +1805,20 @@ jobs:
                       return;
                   }
                   bk::music=2;
-                  StartNotification(std::string("https://HOST/bk/")+std::to_string(song)+".ogg", {});
+                  StartNotification(std::string("https://HOST/bk/")+(song==7?"one":song==8?"mix":std::to_string(song))+".ogg", {});
                   if (GetDeviceState()!=kDeviceStateNotifying) bk::music=3;
               });
           }
 
           void Application::BkEndChat()'''.replace("HOST",host)),
           ('    StopNotification();\n}\n\nvoid Application::Schedule','    if (bk::music==2) bk::music=success?0:3;\n    StopNotification();\n}\n\nvoid Application::Schedule')])
+          edit(Path("main/notify/notify_player.cc"),[('#include "notify_player.h"','#include "notify_player.h"\nnamespace bk { std::string voiceHeader(); }'),
+          ('auto opened = http->Open("GET", audio_url);','''if(audio_url=="https://HOST/bk/one.ogg" || audio_url=="https://HOST/bk/mix.ogg"){
+                      http->SetHeader("X-BK-Query",bk::voiceHeader());
+                  }
+                  auto opened = http->Open("GET", audio_url);'''.replace("HOST",host))])
+          edit(app,[('    protocol_->OnAudioChannelClosed([this, &board]() {','    protocol_->OnAudioChannelClosed([this, &board]() {\n        if(GetDeviceState()==kDeviceStateNotifying && bk::music==2)return;'),
+          ('display->SetChatMessage("system", "");\n            SetDeviceState(kDeviceStateIdle);','display->SetChatMessage("system", "");\n            if(GetDeviceState()!=kDeviceStateNotifying)SetDeviceState(kDeviceStateIdle);')])
           # OTA clock in this version already uses local wall time, force UTC+7.
           edit(Path("main/ota.cc"),[('if (cJSON_IsNumber(timezone_offset)) {\n                ts += (timezone_offset->valueint * 60 * 1000);','(void)timezone_offset; {\n                ts += 25200000;')])
           BK_EOF
@@ -1774,6 +1829,6 @@ jobs:
           sha256sum build/merged-binary.bin
       - uses: actions/upload-artifact@v4
         with:
-          name: BK-V3-6-Music
+          name: BK-V3-7-1-Voice
           path: build/merged-binary.bin
           if-no-files-found: error
