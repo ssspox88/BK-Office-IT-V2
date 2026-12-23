@@ -1,4 +1,4 @@
-name: BK Office iT V4.5 Fix
+name: BK Office iT V4.5 WiFi Fix
 on:
   workflow_dispatch:
     inputs:
@@ -269,10 +269,11 @@ jobs:
            if(i==709){pass.clear();if(locked[netIndex])netState=3;else runNet(true);}
            }
            n=netState.load();
+           show(pad,n==3);typing=n==3;
            if(rendered==n&&!i)return;
            bool refreshKeys=rendered!=n||i==641;
            rendered=n;
-           show(pad,n==3);typing=n==3;
+           if(n==3&&refreshKeys){lv_obj_move_foreground(pad);}
            for(auto o:cell)show(o,false);
            if(n==3){
            if(refreshKeys){for(int k=0;k<40;k++)lv_label_set_text(keyLabel[k],string(1,boardKeys(keyMode)[k]).c_str());
@@ -1096,7 +1097,6 @@ jobs:
            bool idle=state==kDeviceStateIdle,talk=state==kDeviceStateSpeaking;
            int i=input.exchange(0);
            if(!idle||localWifi)drawMusic(false);
-           if(!idle){typing=false;care=false;show(pad,false);show(qrPic,false);show(testSheet,false);}
            if(localWifi&&axes>=0){show(base,true);
            show(root,true);show(chat,false);show(testSheet,false);show(qrPic,false);show(bay,false);show(desk,false);
            show(mouth,false);show(smile,false);show(listenLabel,false);show(sub,false);show(pop,false);show(fxHint,false);
@@ -1104,7 +1104,8 @@ jobs:
            for(auto o:hand){show(o,false);}for(auto o:ticks){show(o,false);}
            if(rendered<0){for(auto o:cell){lv_obj_set_style_transform_scale(o,256,0);}}
            onHome=false;chatting=false;capture=true;panel=0;
-           wifiUI(i);return;}
+           care=false;wifiUI(i);return;}
+           if(!idle){typing=false;care=false;show(pad,false);show(qrPic,false);show(testSheet,false);}
            if(localWifi&&axes<0){idle=true;state=kDeviceStateIdle;talk=false;}
            bool active=idle||talk||state==kDeviceStateListening||state==kDeviceStateConnecting;
 
