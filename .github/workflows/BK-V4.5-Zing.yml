@@ -1,4 +1,4 @@
-name: BK Office iT V4.5 WiFi Fix
+name: BK Office iT V4.5.2 Zing WiFi Live Fix
 on:
   workflow_dispatch:
     inputs:
@@ -40,6 +40,7 @@ jobs:
           #include <new>
           #ifndef BK_SIM
           #include <esp_wifi.h>
+          #include "boards/common/wifi_board.h"
           #include <esp_system.h>
           #include <ssid_manager.h>
           #include <esp_http_client.h>
@@ -50,12 +51,17 @@ jobs:
           std::atomic<bool> localWifi{false};
           static std::atomic<int> netState{0};
           static bool changing=false;
+           // Wi-Fi board callbacks run outside the display thread. State is atomic.
+           void wifiOpened(){netState=0;localWifi=true;}
+           void wifiConnected(){if(localWifi)netState=10;}
+           void wifiAborted(){localWifi=false;}
+
           static int skin=0;
           alignas(16) static const uint8_t pixels[]={
           #include "bk_pixels.inc"
           };
           static lv_image_dsc_t background{};
-          static lv_obj_t *desk,*bars[2]; static lv_image_dsc_t panels[3]; static std::atomic<int> panel{0};
+          static lv_obj_t *desk,*bars[2],*netGrid; static lv_image_dsc_t panels[3]; static std::atomic<int> panel{0};
           static std::atomic<bool> grid{false};
           static std::atomic<bool> onHome{false};
           static bool firstHome=true,running=false;
@@ -108,7 +114,7 @@ jobs:
            if(y<34){if(x>180)input=644;return true;}
            if(y>=194)input=640+std::clamp(x/80,0,3);
            else input=600+std::clamp(x/32,0,9)+10*std::clamp((y-34)/40,0,3);
-           }else if(netState==5||netState==8){if(y>178)input=x<160?708:709;}
+           }else if(netState==5||netState==8||netState==11){if(y>178)input=x<160?708:709;}
            else if(y>=192)input=705+std::clamp(x/107,0,2);
            else if(y>=36&&y<188)input=701+(y-36)/38;
            return true;}
@@ -125,13 +131,13 @@ jobs:
            if(abs(dx)>=26&&abs(dx)>=abs(dy)){input=p==1||p==2?(dx>0?121:122):(dx>0?101:102);return true;}
            if(abs(dx)+abs(dy)>32)return true;
            if(duration>=550){input=101;return true;}
-           if(onHome&&y>=184&&x>=46){input=x<196?170:172;return true;}
+           if(onHome&&y>=184&&x>=46){input=170;return true;}
            if(care&&y<180){input=y<90?1:4;return true;}
            if(onHome||p){
            if(x<41){int key=std::clamp(y/48,0,4);if(key==3)return false;input=110+key;}
            else if(!p)input=114;
            else if(p==3)input=y<42?111:y<106?125:y<170?126:127;
-           else if(y>=190)input=121+std::clamp((x-40)/93,0,2);
+           else if(y>=190)input=(p==1&&x<133)?172:121+std::clamp((x-40)/93,0,2);
            else input=1+std::clamp((x-40)/93,0,2)+(y>=94?3:0);
            return true;}
            if(!capture)return false;
@@ -236,7 +242,8 @@ jobs:
            if(ok){
            SsidManager::GetInstance().AddSsid(name,pass);
            std::fill(pass.begin(),pass.end(),'\0');pass.clear();
-           netState=7;vTaskDelay(pdMS_TO_TICKS(900));esp_restart();
+           netState=7;
+           static_cast<WifiBoard&>(Board::GetInstance()).BkResumeWifi();
            }else{esp_wifi_disconnect();netState=5;}
            }
            vTaskDelete(nullptr);
@@ -246,9 +253,21 @@ jobs:
            if(!join){netCount=2;strcpy(netNames[0],"BK Office iT");strcpy(netNames[1],"Wi-Fi 2.4 GHz");locked[0]=true;locked[1]=false;netState=2;}
           #endif
           }
+          static void leaveNet(){
+           #ifndef BK_SIM
+           if(SsidManager::GetInstance().GetSsidList().empty()){netState=11;return;}
+           #endif
+           netState=7;
+           #ifndef BK_SIM
+           if(xTaskCreate([](void*){
+           static_cast<WifiBoard&>(Board::GetInstance()).BkResumeWifi();
+           vTaskDelete(nullptr);
+           },"bk_wifi_resume",4096,nullptr,3,nullptr)!=pdPASS)netState=6;
+           #endif
+          }
           static void wifiUI(int i){
            int n=netState.load();
-           if(n==0){netPage=0;runNet(false);n=netState;}
+           if(n==0){netPage=0;std::fill(pass.begin(),pass.end(),'\0');pass.clear();runNet(false);n=netState;}
            if(n==3){
            if(i>=600&&i<640&&pass.size()<63)pass+=boardKeys(keyMode)[i-600];
            if(i==640){std::fill(pass.begin(),pass.end(),'\0');pass.clear();netState=2;}
@@ -261,10 +280,8 @@ jobs:
            netIndex=netPage+i-701;keyMode=0;pass.clear();netState=locked[netIndex]?3:8;}
            if(i==705)netPage=netPage+4<netCount?netPage+4:0;
            if(i==706){netPage=0;runNet(false);}
-          #ifndef BK_SIM
-           if(i==707)esp_restart();
-          #endif
-           }else if(n==5||n==8){
+          if(i==707)leaveNet();
+           }else if(n==11){if(i==708||i==709){netState=2;netPage=0;}}else if(n==5||n==8){
            if(i==708){pass.clear();netState=2;}
            if(i==709){pass.clear();if(locked[netIndex])netState=3;else runNet(true);}
            }
@@ -292,7 +309,8 @@ jobs:
            text(0,n==8?"Kết nối mạng mở?":"Không kết nối được",160,66,305,50);
            text(1,netNames[netIndex],160,126,305,48);
            options("Quay lại",n==5?"Thử lại":"Kết nối");return;}
-           text(0,n==1?"Đang quét Wi-Fi...":n==4?"Đang kết nối...":"Đã lưu. Khởi động lại",160,119,308,62,0x075e69);
+           if(n==11){text(0,"Chưa có mạng đã lưu",160,75,308,58,0x075e69);text(1,"Hãy chọn một mạng Wi-Fi",160,138,308,48);options("Quay lại","Chọn mạng");return;}
+           text(0,n==1?"Đang quét Wi-Fi...":n==4?"Đang kiểm tra mật khẩu...":n==9?"Đang mở Wi-Fi...":n==10?"Đã kết nối - Đang khôi phục":"Đang kết nối lại...",160,119,308,62,0x075e69);
           }
 
           static void helpAct(int i,const tm&t){
@@ -414,7 +432,7 @@ jobs:
           static const int minutesSet[]={0,15,30,60};
           static const char* channels[]={"Groove Salad","Drone Zone","Secret Agent","Giai điệu BK"};
           static std::atomic<unsigned> ticket{0};
-          static std::atomic<int> playing{0};
+          static std::atomic<int> playing{0},musicIssue{0};
           static std::atomic<bool> worker{false};
           static bool pending=false;
           struct Song{const char *name,*file;unsigned tag;};
@@ -454,19 +472,22 @@ jobs:
           static string trackName(int j){return zing?ztitles[j]:songs[found[j]].name;}
           #ifndef BK_SIM
           #include "bk_host.inc"
-          static string zGet(const string& path,int timeout){
-           if(!*bkHost)return {};
+          static string zGet(const string& path,int timeout,int* status=nullptr){
+           if(status)*status=0;
+           if(!*bkHost)return "!";
            string url=string("https://")+bkHost+path;
            esp_http_client_config_t c{};c.url=url.c_str();c.timeout_ms=timeout;c.crt_bundle_attach=esp_crt_bundle_attach;
-           auto h=esp_http_client_init(&c);if(!h)return {};
-           string out;
+           auto h=esp_http_client_init(&c);if(!h)return "!";
+           string out="!";
            if(esp_http_client_open(h,0)==ESP_OK){
-           if(esp_http_client_fetch_headers(h)>=0&&esp_http_client_get_status_code(h)==200){
-           char b[256];
+           auto len=esp_http_client_fetch_headers(h);int code=esp_http_client_get_status_code(h);
+           if(status)*status=code;
+           if(len>=0&&(code==200||(status&&code==403))){
+           out.clear();char b[256];
            while(out.size()<6000){int n=esp_http_client_read(h,b,sizeof b);
-           if(n<=0){if(n<0||!esp_http_client_is_complete_data_received(h))out.clear();break;}
+           if(n<=0){if(n<0||!esp_http_client_is_complete_data_received(h))out="!";break;}
            out.append(b,n);}
-           if(out.size()>=6000)out.clear();
+           if(out.size()>=6000)out="!";
            }else out="!";
            esp_http_client_close(h);}
            esp_http_client_cleanup(h);return out;
@@ -497,7 +518,7 @@ jobs:
            zstate=0;
            if(!idle||!zing||page!=25)return;
            old=-1;hits=offset=selected=0;
-           zmsg=zreply.empty()||zreply=="!"?"Lỗi nguồn - Tìm lại":"Không có bài miễn phí";
+           zmsg=zreply.empty()?"Không có bài miễn phí":"Lỗi nguồn - Tìm lại";
            size_t pos=0;
            while(pos<zreply.size()&&hits<12){
            size_t end=zreply.find('\n',pos);
@@ -528,7 +549,7 @@ jobs:
            ++ticket;pending=false;playing=0;sleepIndex=0;old=-1;
           }
           static void choose(int n){
-           ++ticket;channel=n;pending=true;playing=1;if(!sleepIndex)radioSince=lv_tick_get();old=-1;
+           ++ticket;channel=n;pending=true;musicIssue=0;playing=1;if(!sleepIndex)radioSince=lv_tick_get();old=-1;
           }
           #ifndef BK_SIM
           static bool live(unsigned id){
@@ -618,10 +639,15 @@ jobs:
            unsigned id=job.id;int station=job.station;
            bool done=false;
            if(station>=zbase){
-           {auto url=zGet("/link?id="+job.zid,35000);
-           if(live(id)&&url.starts_with("https://")){
+           {int code=0;auto url=zGet("/link?id="+job.zid,35000,&code);
+           if(live(id)){
+           int issue=2;
+           if(code==200&&url.starts_with("https://")){
            auto r=new(std::nothrow) RadioBuffer;
-           if(r){done=playStream(id,url.c_str(),*r);delete r;}}}
+           issue=3;if(r){done=playStream(id,url.c_str(),*r);delete r;}
+           }else if(code==403){issue=url=="Search again"?4:1;}
+           if(live(id))musicIssue=done?0:issue;
+           }}
            }else if(station>=4&&station<4+songCount){
            auto r=new(std::nothrow) RadioBuffer;
            if(r){string url=string("https://incompetech.com/music/royalty-free/mp3-royaltyfree/")+songs[station-4].file;
@@ -658,23 +684,54 @@ jobs:
            static int lastState=-1;
            if(lastState!=playing.load()){lastState=playing.load();if(page==24||page==27)old=-1;}
           }
-          static int voiceMusic(string s){
-           for(char &c:s)if(c>='A'&&c<='Z')c+=32;
-           while(!s.empty()&&string(" .?!,").find(s.back())!=string::npos)s.pop_back();
-           if(s=="mở radio"||s=="bật radio"||s=="phát radio")return channel<3?channel+1:1;
-           for(const char* p:{"tìm zing ","mở zing ","phát zing ","tìm nhạc zing ","mở nhạc zing ","phát nhạc zing "}){
-           if(s.starts_with(p)&&s.size()>strlen(p)&&s.size()<=100){query=s.substr(strlen(p));direct=!s.starts_with("tìm");return 7;}}
-           if(s=="mở kho nhạc"){direct=false;findSongs("");return 5;}
-           for(const char *prefix:{"tìm bài ","tìm nhạc ","mở bài ","phát bài ","mở nhạc ","phát nhạc "}){
-           size_t len=strlen(prefix);
-           if(s=="mở nhạc thư giãn"||s=="phát nhạc thư giãn")break;
-           if(s.starts_with(prefix)&&s.size()>len&&s.size()<=len+100){direct=!s.starts_with("tìm");findSongs(s.substr(len));return 5;}
+          static string musicWords(string s){
+           s=lowerText(s);
+           // Unicode lowercase for Vietnamese characters likely in voice commands.
+           static constexpr const char* from[]={"Ì","Í","Ỉ","Ĩ","Ị","À","Á","Ả","Ã","Ạ","Ă","Ằ","Ắ","Ẳ","Ẵ","Ặ","Â","Ầ","Ấ","Ẩ","Ẫ","Ậ","È","É","Ẻ","Ẽ","Ẹ","Ê","Ề","Ế","Ể","Ễ","Ệ","Ò","Ó","Ỏ","Õ","Ọ","Ô","Ồ","Ố","Ổ","Ỗ","Ộ","Ơ","Ờ","Ớ","Ở","Ỡ","Ợ","Ù","Ú","Ủ","Ũ","Ụ","Ư","Ừ","Ứ","Ử","Ữ","Ự","Ỳ","Ý","Ỷ","Ỹ","Ỵ","Đ"};
+           static constexpr const char* to[]={"ì","í","ỉ","ĩ","ị","à","á","ả","ã","ạ","ă","ằ","ắ","ẳ","ẵ","ặ","â","ầ","ấ","ẩ","ẫ","ậ","è","é","ẻ","ẽ","ẹ","ê","ề","ế","ể","ễ","ệ","ò","ó","ỏ","õ","ọ","ô","ồ","ố","ổ","ỗ","ộ","ơ","ờ","ớ","ở","ỡ","ợ","ù","ú","ủ","ũ","ụ","ư","ừ","ứ","ử","ữ","ự","ỳ","ý","ỷ","ỹ","ỵ","đ"};
+           static_assert(sizeof(from)==sizeof(to));
+           for(size_t n=0;n<sizeof(from)/sizeof(from[0]);++n){
+           size_t at=0;while((at=s.find(from[n],at))!=string::npos){s.replace(at,strlen(from[n]),to[n]);at+=strlen(to[n]);}
            }
-           if(s=="mở nhạc thư giãn"||s=="phát nhạc thư giãn")return 4;
+           auto trim=[](string& t){auto first=t.find_first_not_of(" \t\r\n,.!?");if(first==string::npos){t.clear();return;}
+           auto last=t.find_last_not_of(" \t\r\n,.!?");t=t.substr(first,last-first+1);};
+           trim(s);
+           for(const char* p:{"alexa,","alexa ","bk ơi,","bk ơi "})if(s.starts_with(p)){s.erase(0,strlen(p));trim(s);break;}
+           for(const char* p:{"hãy ","làm ơn "})if(s.starts_with(p)){s.erase(0,strlen(p));trim(s);break;}
+           for(const char* p:{" trên zing mp3"," trên zing"})if(s.ends_with(p)){s.resize(s.size()-strlen(p));trim(s);break;}
+           return s;
+          }
+          static int voiceMusic(string s){
+           s=musicWords(s);
+           if(s=="mở radio"||s=="bật radio"||s=="phát radio")return channel<3?channel+1:1;
            if(s=="mở radio một"||s=="mở radio 1")return 1;
            if(s=="mở radio hai"||s=="mở radio 2")return 2;
            if(s=="mở radio ba"||s=="mở radio 3")return 3;
-           if(s=="tắt radio"||s=="dừng nhạc"||s=="tắt nhạc")return 6;
+           if(s=="tắt radio"||s=="dừng nhạc"||s=="tắt nhạc"||s=="dừng phát nhạc")return 6;
+           if(s=="mở nhạc thư giãn"||s=="phát nhạc thư giãn")return 4;
+           // The offline / royalty-free catalog is now opt-in, never the default for Vietnamese songs.
+           if(s=="mở kho nhạc"||s=="mở nhạc không lời"||s=="tìm nhạc không lời"){direct=false;findSongs("");return 5;}
+           for(const char* p:{"tìm kho nhạc ","tìm nhạc không lời ","mở nhạc không lời ","phát nhạc không lời ","mở kho nhạc "}) {
+           size_t n=strlen(p);if(s.starts_with(p)&&s.size()>n&&s.size()-n<=100){
+           direct=!s.starts_with("tìm");findSongs(s.substr(n));return 5;}}
+           if(s=="mở nhạc"||s=="tìm nhạc"||s=="mở zing"||s=="mở zing mp3"||s=="tìm zing"){
+           query.clear();direct=false;return 7;}
+           // Music requests from the ordinary voice dialog search the Render gateway.
+           for(const char* p:{"tìm nhạc zing mp3 ","mở nhạc zing mp3 ","phát nhạc zing mp3 ",
+           "tìm zing mp3 ","mở zing mp3 ","phát zing mp3 ","tìm nhạc zing ","mở nhạc zing ","phát nhạc zing ",
+           "tìm zing ","mở zing ","phát zing ","cho tôi nghe bài hát ","cho mình nghe bài hát ","cho em nghe bài hát ",
+           "cho tôi nghe nhạc ","cho mình nghe nhạc ","cho em nghe nhạc ","cho tôi nghe bài ","cho mình nghe bài ",
+           "cho em nghe bài ","tôi muốn nghe bài hát ","tôi muốn nghe bài ","tôi muốn nghe nhạc ",
+           "tìm bài hát ","mở bài hát ","phát bài hát ","bật bài hát ","nghe bài hát ",
+           "tìm bài ","mở bài ","phát bài ","bật bài ","nghe bài ","tìm nhạc ","mở nhạc ","phát nhạc ","bật nhạc ",
+           "nghe nhạc "}){
+           size_t n=strlen(p);
+           if(s.starts_with(p)&&s.size()>n&&s.size()-n<=180){
+           query=s.substr(n);direct=!s.starts_with("tìm");
+           // Only trim polite endings when explicitly separated with a comma.
+           for(const char* suffix:{", nhé",", đi",", giúp tôi"," giúp tôi"," nhé"})if(query.ends_with(suffix)){query.resize(query.size()-strlen(suffix));break;}
+           return 7;}
+           }
            return 0;
           }
           static void songStart(int n){
@@ -704,7 +761,7 @@ jobs:
            if(i==8||i>=100){channel=0;page=24;}
            return;}
            if(page==27){
-           if(i==1||i==2){if(playing==1||playing==2)stopAudio();else songStart(selected);}
+           if(i==1||i==2){if(playing==1||playing==2)stopAudio();else if(zing&&musicIssue==4){beginZ(zword,false);}else songStart(selected);}
            if(i==3||i==4)songStart(selected+(i==3?-1:1));
            if(i==8||i>=100){stopAudio();page=25;return;}
            }else{
@@ -726,8 +783,8 @@ jobs:
            lineMusic(4,"CC BY 4.0  -  creativecommons.org/licenses/by/4.0/",146,0x163656);
            lineMusic(6,"Quay lại",209,0x165e78);return;}
            if(view==35){
-           text(0,zing?"Tìm Zing":"Tìm bài",80,30,148,50,0x007960);
-           text(1,zing?"Kho nhạc":"Nguồn nhạc",240,30,148,50,0x125276);
+           text(0,zing?"Tìm Zing":"Tìm không lời",80,30,148,50,0x007960);
+           text(1,zing?"Không lời":"Nguồn nhạc",240,30,148,50,0x125276);
            if(!hits)lineMusic(2,zing?zmsg:"Không có bài phù hợp",92,0x703942);
            for(int j=0;j<4&&offset+j<hits;j++){
            int k=offset+j;
@@ -744,6 +801,13 @@ jobs:
            int state=playing.load();bool active=state==1||state==2;
            if(view==37){
            string prompt=state==1?"Đang nối":state==2?"Dừng":state==3?"Thử lại":"Phát";
+           if(state==3&&zing){
+           int issue=musicIssue.load();
+           if(issue==1)prompt="Không có luồng";
+           else if(issue==4)prompt="Tìm lại bài";
+           else if(issue==2)prompt="Lỗi nguồn";
+           else if(issue==3)prompt="Lỗi phát nhạc";
+           }
            text(0,prompt,80,30,148,50,active?0x006655:0x904439);
            text(1,trackName(selected),240,30,148,50,0x173a61);
            auto title=lv_obj_get_child(cell[1],0);lv_obj_set_width(title,133);
@@ -751,7 +815,7 @@ jobs:
            text(2,"<  Bài trước",80,90,148,50,0x123d58);
            text(3,"Bài sau  >",240,90,148,50,0x123d58);
            }else{
-           text(0,"Kho nhạc",80,30,148,50,0x007960);
+           text(0,"Nhạc không lời",80,30,148,50,0x007960);
            text(1,state==1?"Đang nối...":state==2?"Dừng":state==3?"Lỗi - Thử lại":"Phát",240,30,148,50,active?0x8a4523:0x135077);
            text(2,string("<   ")+channels[channel],80,90,148,50,0x123d58);
            text(3,channel==3?"Tại máy   >":"SomaFM   >",240,90,148,50,0x123d58);}
@@ -1096,6 +1160,11 @@ jobs:
            uint32_t ms=lv_tick_get();int state=Application::GetInstance().GetDeviceState();
            bool idle=state==kDeviceStateIdle,talk=state==kDeviceStateSpeaking;
            int i=input.exchange(0);
+           if(localWifi&&netState==10&&idle){
+           localWifi=false;netState=0;rendered=-1;typing=false;show(pad,false);
+           page=changing?1:9;changing=false;firstHome=false;prev=state;old=-1;i=0;
+           }
+           if(changing&&!localWifi){changing=false;rendered=-1;old=-1;show(pad,false);}
            if(!idle||localWifi)drawMusic(false);
            if(localWifi&&axes>=0){show(base,true);
            show(root,true);show(chat,false);show(testSheet,false);show(qrPic,false);show(bay,false);show(desk,false);
@@ -1141,22 +1210,22 @@ jobs:
            int op=voiceMusic(cmd);
            if(op){waitMusic=op;voiceAt=ms;if(conversation)Application::GetInstance().BkEndChat();}
            }
-           if(waitMusic&&(ms-voiceAt>5000||i))waitMusic=0;
+           if(waitMusic&&(ms-voiceAt>12000||i))waitMusic=0;
            if(waitMusic&&idle){stopAudio();page=waitMusic==5?25:24;
            if(waitMusic==7)beginZ(query,direct);
            if(waitMusic<5)choose(waitMusic-1);
            if(waitMusic==5&&direct&&hits)songStart(0);
            waitMusic=0;old=-1;}
-           if(idle&&axes>=0&&i==172){
+           if(idle&&axes>=0&&i==172&&page==1){
            if(!changing){
-           changing=true;
+           stopAudio();changing=true;rendered=-1;netState=9;localWifi=true;
           #ifndef BK_SIM
            Application::GetInstance().Schedule([](){
-           {Settings pref("bk2",true);pref.SetInt("setupnet",1);}
-           esp_restart();
+           if(Application::GetInstance().GetDeviceState()!=kDeviceStateIdle){wifiAborted();return;}
+           static_cast<WifiBoard&>(Board::GetInstance()).EnterWifiConfigMode();
            });
           #else
-           localWifi=true;
+           wifiOpened();
           #endif
            }
            return;}
@@ -1275,6 +1344,7 @@ jobs:
            show(desk,idx!=0);
            if(idx&&(old!=view||i)){
            if(old!=view)lv_image_set_src(desk,&panels[idx-1]);
+           show(netGrid,idx==1);
            for(int j=0;j<2;j++){show(bars[j],idx==3);int h=std::clamp((j?vol:light)*148/100,2,148);
            box(bars[j],216+66*j,198-h/2,52,h,j?0x4be4fc:0xffbd58);}
            }
@@ -1376,6 +1446,9 @@ jobs:
            background.header.w=320;background.header.h=240;background.header.stride=640;
            background.data_size=153600;background.data=pixels;
            desk=lv_image_create(root);lv_image_set_src(desk,&background);
+           netGrid=make(desk);box(netGrid,88,215,86,42,0x137181);
+           lv_obj_set_style_border_width(netGrid,1,0);lv_obj_set_style_border_color(netGrid,lv_color_hex(0x71d9ef),0);
+           auto netLabel=lv_label_create(netGrid);lv_label_set_text(netLabel,"Wi-Fi");lv_obj_center(netLabel);
            for(int j=0;j<3;j++){panels[j]=background;panels[j].data=pixels+j*153600;}
            for(auto &o:bars)o=make(desk);
            show(desk,false);initBay();
@@ -1424,9 +1497,7 @@ jobs:
            }
            show(chat,false);
            Settings pc("bkpc");model=pc.GetString("model");spec=pc.GetString("spec");bought=pc.GetInt("date",0);
-           auto homeBtn=make(bay);box(homeBtn,121,210,140,44,0x065463);
-           auto net=make(bay);box(net,255,210,114,44,0x155587);
-           auto nl=lv_label_create(net);lv_label_set_text(nl,"Wi-Fi");lv_obj_center(nl);
+           auto homeBtn=make(bay);box(homeBtn,180,210,260,44,0x065463);
            auto name=lv_label_create(homeBtn);lv_label_set_text(name,"Hỗ trợ BK");lv_obj_center(name);
            qrPic=lv_image_create(root);lv_obj_set_pos(qrPic,5,7);
            lv_obj_set_style_bg_color(qrPic,lv_color_white(),0);lv_obj_set_style_bg_opa(qrPic,255,0);
@@ -1688,16 +1759,37 @@ jobs:
               esp_wifi_set_storage(WIFI_STORAGE_RAM);
               esp_wifi_set_mode(WIFI_MODE_STA);
               esp_wifi_start();
-              bk::localWifi=true;
+              bk::wifiOpened();
+          }
+
+          void WifiBoard::BkResumeWifi() {
+              // The local menu owns the raw driver until handoff. Stop it before
+              // WifiManager recreates its station netif and obtains DHCP.
+              esp_wifi_scan_stop();
+              esp_wifi_disconnect();
+              esp_wifi_stop();
+              esp_timer_stop(connect_timer_);
+              TryWifiConnect();
           }
 
           '''+w[b:]
-          w='#include <atomic>\n#include <esp_wifi.h>\nnamespace bk { extern std::atomic<bool> localWifi; }\n'+w
+          w='#include <atomic>\n#include <esp_wifi.h>\nnamespace bk { extern std::atomic<bool> localWifi; void wifiOpened(); void wifiConnected(); void wifiAborted(); }\n'+w
           wifi.write_text(w)
           edit(wifi,[('    // Try to connect or enter config mode','''    { Settings pref("bk2",true);
                 if(pref.GetInt("setupnet",0)){pref.SetInt("setupnet",0);StartWifiConfigMode();return;}
               }
               // Try to connect or enter config mode'''),('CONNECT_TIMEOUT_SEC = 60','CONNECT_TIMEOUT_SEC = 30')])
+          edit(Path("main/boards/common/wifi_board.h"),[('    void EnterWifiConfigMode();','    void EnterWifiConfigMode();\n    void BkResumeWifi();')])
+          edit(wifi,[
+            ('            in_config_mode_ = false;\n            ESP_LOGI(TAG, "Connected to WiFi: %s", data.c_str());','            in_config_mode_ = false;\n            bk::wifiConnected();\n            ESP_LOGI(TAG, "Connected to WiFi: %s", data.c_str());'),
+            ('        Application::GetInstance().ResetProtocol();','        if (state == kDeviceStateIdle) {\n            app.SetDeviceState(kDeviceStateWifiConfiguring);\n        } else {\n            Application::GetInstance().ResetProtocol();\n        }'),
+            ('        xTaskCreate([](void* arg) {','        if (xTaskCreate([](void* arg) {'),
+            ('        }, "wifi_cfg_delay", 4096, this, 2, NULL);','        }, "wifi_cfg_delay", 4096, this, 2, NULL) != pdPASS) {\n            if (state == kDeviceStateIdle) {\n                app.SetDeviceState(kDeviceStateActivating);\n                app.SetDeviceState(kDeviceStateIdle);\n                bk::wifiAborted();\n            }\n        }')
+          ])
+          edit(Path("main/application.cc"),[
+            ('    if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {\n        // Network is ready, start activation',
+             '    if (state == kDeviceStateWifiConfiguring && startup_completed_ && protocol_ && bk::localWifi) {\n        // Resume the existing protocol after a local Wi-Fi change. MQTT reconnects\n        // on demand and WebSocket opens a new audio channel when needed.\n        SetDeviceState(kDeviceStateActivating);\n        SetDeviceState(kDeviceStateIdle);\n        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);\n        Board::GetInstance().GetDisplay()->UpdateStatusBar(true);\n        return;\n    }\n    if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {\n        // Network is ready, start activation')
+          ])
           lcd=Path('main/display/lcd_display.cc')
           edit(lcd,[('.buffer_size = static_cast<uint32_t>(width_ * 20),\n        .double_buffer = false,','.buffer_size = static_cast<uint32_t>(width_ * 10),\n        .double_buffer = true,')])
           with open('sdkconfig.defaults','a') as out:
@@ -1803,7 +1895,7 @@ jobs:
           sha256sum build/merged-binary.bin
       - uses: actions/upload-artifact@v4
         with:
-          name: BK-V4-5-Zing
+          name: BK-V4-5-2-Zing-WiFi-Live
           path: build/merged-binary.bin
           if-no-files-found: error
       - name: Chi tiết lỗi nếu biên dịch thất bại
@@ -1833,7 +1925,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: BK-V4-5-Build-Log
+          name: BK-V4-5-2-Build-Log
           path: bk-build.log
           if-no-files-found: ignore
       - name: Kiểm tra radio từ GitHub
