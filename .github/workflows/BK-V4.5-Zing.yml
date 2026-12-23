@@ -1,10 +1,11 @@
-name: BK Office iT V4.5 Zing
+name: BK Office iT V4.5 Fix
 on:
   workflow_dispatch:
     inputs:
       zing_host:
         description: "Tên miền Render của BK (ví dụ bk-audio-server.onrender.com). Để trống nếu chỉ thử sóng nhạc."
         required: false
+        default: bk-zing-46.onrender.com
         type: string
 permissions:
   contents: read
@@ -887,7 +888,7 @@ jobs:
           static void zoom(void *obj,int32_t v){
            auto o=static_cast<lv_obj_t*>(obj);
            lv_image_set_scale(o,v);
-           lv_obj_set_style_image_opa(o,std::clamp((355-v)*3,0,255),0);
+           lv_obj_set_style_image_opa(o,std::clamp<int32_t>((355-v)*3,0,255),0);
            show(o,v<355);
           }
           static void animate(lv_obj_t*o,lv_anim_exec_xcb_t fn,int from,int to,int duration){
@@ -1445,7 +1446,7 @@ jobs:
            lv_obj_center(l);}
            show(pad,false);
            testSheet=make(root);box(testSheet,160,120,320,240,0);lv_obj_set_style_radius(testSheet,0,0);show(testSheet,false);
-           skin=std::clamp(s.GetInt("skin",0),0,2);
+           skin=std::clamp<int32_t>(s.GetInt("skin",0),0,2);
            for(auto &o:audioBar){o=make(chat);box(o,185+int(&o-audioBar)*5,27,3,7,0xd38b23);show(o,false);}
            auto arena=static_cast<uint16_t*>(lv_malloc(2*96*96*sizeof(uint16_t)));
            if(arena){
@@ -1796,7 +1797,7 @@ jobs:
           BK_EOF
 
           python install.py
-          python scripts/build.py freenove-esp32s3-display-2.8-lcd --language vi-VN --wake-word wn9_alexa
+          python scripts/build.py freenove-esp32s3-display-2.8-lcd --language vi-VN --wake-word wn9_alexa 2>&1 | tee bk-build.log
           test -s build/merged-binary.bin
           sha256sum build/merged-binary.bin
       - uses: actions/upload-artifact@v4
@@ -1804,6 +1805,36 @@ jobs:
           name: BK-V4-5-Zing
           path: build/merged-binary.bin
           if-no-files-found: error
+      - name: Chi tiết lỗi nếu biên dịch thất bại
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PYEND'
+          from pathlib import Path
+          import os
+          path=Path("bk-build.log")
+          if path.exists():
+              log=path.read_text(errors="replace").splitlines()
+              errors=[(i,line) for i,line in enumerate(log) if "error:" in line.lower() or "fatal error" in line.lower()]
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+                  print("### Chi tiết lỗi biên dịch",file=out)
+                  for i,line in errors[:12]:
+                      print("~~~text",file=out)
+                      print("\n".join(log[max(0,i-2):i+6]),file=out)
+                      print("~~~",file=out)
+                  if not errors:
+                      print("~~~text\n"+"\n".join(log[-40:])+"\n~~~",file=out)
+          else:
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+                  print("### Lỗi trước bước biên dịch. Mở Apply BK and compile để xem thêm.",file=out)
+          PYEND
+      - name: Lưu nhật ký lỗi
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BK-V4-5-Build-Log
+          path: bk-build.log
+          if-no-files-found: ignore
       - name: Kiểm tra radio từ GitHub
         if: always()
         continue-on-error: true
